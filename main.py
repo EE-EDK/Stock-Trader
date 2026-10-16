@@ -28,6 +28,7 @@ from src.trading.paper_trading import PaperTradingManager
 from src.utils.single_instance import acquire_lock, release_lock
 from src.collectors.bars_backfill import backfill_price_bars
 from src.analysis.outcomes import update_signal_outcomes
+from src.analysis.shadow_arms import sync_shadow_arms
 
 # Setup logging first (before other imports that may need it)
 def setup_logging(log_level: str = 'INFO', project_root: str = '.'):
@@ -425,6 +426,18 @@ def run_pipeline(config: dict, skip_email: bool = False):
                 logger.info("  [OK] Paper trading positions updated")
             except Exception as e:
                 logger.error(f"  [ERROR] Paper trading update failed: {e}")
+
+        # ========== Shadow bracket arms (parallel stop/target test) ==========
+        # Pre-registered replay of every qualifying signal under several exit
+        # settings; measurement only, never creates trades. See ledger entry
+        # for the frozen arms and pass bar. Failure is logged, not fatal.
+        logger.info("Updating shadow bracket arms...")
+        try:
+            shadow_counts = sync_shadow_arms(
+                db, min_conviction=config.get('thresholds', {}).get('minimum_conviction', 40))
+            logger.info(f"  [OK] Shadow arms synced: {shadow_counts}")
+        except Exception as e:
+            logger.error(f"  [ERROR] Shadow arm sync failed: {e}")
 
         # ========== Step 2: Calculate Velocity Metrics ==========
         logger.info("Step 2: Calculating velocity metrics...")

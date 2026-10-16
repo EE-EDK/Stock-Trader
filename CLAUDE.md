@@ -14,6 +14,7 @@ Multi-source stock trading signal generator using 100% free APIs. Combines socia
 - `src/trading/engine.py` — Shared bar-walking exit engine (paper trading + backtester)
 - `src/collectors/bars_backfill.py` — Gap-aware daily OHLCV backfill into `price_bars`
 - `src/analysis/outcomes.py` — Signal forward-return backfill (+5/+10/+30 trading days)
+- `src/analysis/shadow_arms.py` — Pre-registered parallel stop/target/hold test (3 frozen arms, scored vs SPY and T-bills by signal date); runs in the daily pipeline, report: `python -m src.analysis.shadow_arms report --db data/sentiment.db --immutable`
 - `docs/memory/LEDGER.md` — project memory: what has been tried, what works, what does not (read at session start)
 - `docs/memory/memory.py` — append-only memory CLI (`add` / `list` / `supersede`)
 - `tests/` — Test modules covering all subsystems (295 tests, `pytest --collect-only -q`, 2026-08-27)
@@ -83,18 +84,32 @@ out of `AGENTS.md`, which is agent-agnostic.
 The connected folder does not mount at a directory literally named
 `stock-trader`. Use:
 - `$HOME/mnt/ACTIVE-PROJECTS--data-and-finance--stock-trader` — the real working tree
-- `$HOME/mnt/modules--data-and-finance--stock-trader` — the submodule's real `.git` directory (see below)
+- `$HOME/mnt/modules--data-and-finance--stock-trader` — **defunct as of 2026-10-12.** This mounted an empty directory on that date. It was the submodule's external `.git` dir; see the OBSOLETE note below.
 
 A third folder named plain `stock-trader` sometimes also appears under
 `$HOME/mnt/` — it is a stale, empty leftover mount from an earlier session.
 Run `ls -la $HOME/mnt/` and confirm before trusting a path; do not assume the
 shortest or most obvious name is correct.
 
-### Git (submodule quirk)
-This repo is a git submodule. Its `.git` file points to
+### Git (submodule quirk) — OBSOLETE as of 2026-10-12
+At some point between 2026-09-18 and 2026-10-12 this repo stopped being a
+git submodule: `.git` is now a plain directory in the working tree, not a
+`gitdir:` pointer file, and `git status`/`git log` work with no env vars.
+Confirmed 2026-10-12: `cat .git` -> "Is a directory"; `git rev-parse
+--git-dir` -> `.git`; `$HOME/mnt/modules--data-and-finance--stock-trader`
+mounts empty. Exact conversion date/cause not established from this
+session (nothing in `git log` records it, since the `.git` layout itself
+isn't tracked content) — see ledger #50.
+
+Retained below for history; **do not follow this workaround going
+forward** — try plain `git status` first and only reach for GIT_DIR/
+GIT_WORK_TREE if it actually fails with "not a git repository" again.
+
+Originally: this repo was a git submodule. Its `.git` file pointed to
 `../../../.git/modules/data-and-finance/stock-trader`, a relative path that
-does not resolve across the device-mount boundary — plain `git status` /
-`git log` fail with `fatal: not a git repository`. Set both env vars first:
+did not resolve across the device-mount boundary — plain `git status` /
+`git log` failed with `fatal: not a git repository`. The fix was setting
+both env vars first:
 
 ```bash
 export GIT_DIR="$HOME/mnt/modules--data-and-finance--stock-trader"
@@ -167,6 +182,8 @@ prose changes check to check):
 | type | n | independent dates | avg fwd 10d | hit rate | Δ |
 |---|---|---|---|---|---|
 | ... |
+
+**Shadow arms:** output of `python -m src.analysis.shadow_arms report --db data/sentiment.db --immutable` (run on a copy or with `--immutable` over the device mount) -- matured dates n/20 and the verdict line per arm. Do not add or retune arms after looking at results; a new arm gets a new name and a ledger entry.
 
 **Pipeline:** run range checked, status, any anomalies.
 

@@ -3,7 +3,7 @@
 > **Generated file. Do not edit.** Written by `docs/memory/memory.py`.
 > Source of truth is `ledger.jsonl`. Add entries with `python docs/memory/memory.py add ...`.
 
-**42 live entries · 6 superseded · last updated 2026-09-18**
+**44 live entries · 6 superseded · last updated 2026-10-16**
 
 ## Read this first
 
@@ -127,6 +127,22 @@ After removing split-contaminated outcomes and deduplicating, velocity_spike sho
 ## Validated findings
 
 *Measured results with evidence attached.*
+
+#### `#50` 2026-10-12 check: naive per-trigger edge crosses the #19 20-date bar but the project's own rigorous shadow-arm test does not; insider_cluster signal generation has been silently dead for a month; repo is no longer a git submodule
+
+*2026-10-12 · VERIFIED · open* · `edge` `methodology` `reliability` `insider-cluster` `git` `infra`
+
+Manual check after a ~3.5 week gap (last entry #49, 2026-10-03). Three findings:
+
+(1) EDGE: raw per-trigger edge-by-type query now shows velocity_spike at 21 independent dates (n=292, trade-weighted avg fwd_10d +0.75%, hit 46.2%) and combined at 21 dates (n=120, avg -2.44%, hit 40.0% -- inverted from +1.32%/60.9% on 2026-09-17). Total independent dates across all types: 25, crossing the >=20 bar in ledger #19's retest_when for the first time. HOWEVER this is trade-weighted, not date-weighted, and has no benchmark adjustment. The project's own pre-registered shadow-arm test (#49, src/analysis/shadow_arms.py, date-level evidence, equal-weight, excess over SPY and T-bills) is the more rigorous instrument here and it disagrees: at 14/20 matured signal dates (still INSUFFICIENT), all three frozen arms show NEGATIVE date-mean excess over both SPY (-1.72 to -1.26 pts) and T-bills (-0.85 to -0.09 pts), none near t>=2.0. The control arm's own breakdown by signal type shows velocity_spike's date-level excess-over-SPY is -1.60% (10 dates) and combined's is -2.10% (10 dates) -- both negative once market drift is netted out, despite looking positive/less-negative in raw per-trade terms. insider_cluster shows +6.43% excess (7 dates) but se=4.27 (noise exceeds signal). Conclusion: the apparent 20-date crossing in the naive query does NOT constitute 'measured edge' by the project's own more careful standard -- guard #19 staying in force is correct, not just cautious. Full matured set for the shadow-arm test is expected ~2026-10-19 per #49's retest_when; that is the number to check next, not the naive one. Report: `python -m src.analysis.shadow_arms report --db data/sentiment.db --immutable`.
+
+(2) INSIDER_CLUSTER GENERATION GAP, now confirmed ongoing for a month: zero rows in `signals` with signal_type='insider_cluster' and date(created_at) > 2026-09-14 (verified again today, same symptom #49 flagged as 'OPEN, NOT INVESTIGATED' on 2026-10-03). The upstream `insiders` table is NOT stalled -- 151 new rows since 09-14, latest trade_date 2026-10-07 -- so the break is specifically in the cluster-buy signal-generation step, not data collection, and it fails silently (no pipeline_runs row has ever gone to status != 'ok' over this period). This directly undermines the insider_cluster edge numbers reported in #47/this check: its 17-signal/10-date sample is stale and has not grown in a month while the underlying data needed to grow it kept arriving. Needs investigation in src/signals/generator.py's insider_cluster path; not attempted this session (read-only check).
+
+(3) GIT STRUCTURE CHANGED: this repo is no longer a git submodule. `.git` is now a plain directory (confirmed via `cat .git` -> 'Is a directory', `git rev-parse --git-dir` -> `.git`); the previously-documented GIT_DIR/GIT_WORK_TREE workaround (CLAUDE.md, added 2026-09-18 per ledger #48) is now obsolete and was corrected in CLAUDE.md this session -- annotated, not deleted, per the historical-preservation rule. Exact conversion date/cause unknown (not recorded in git log; this was presumably done directly on KunzPrime, outside any Claude Cowork session, since this session has no record of doing it). Also noted in passing: src/analysis/shadow_arms.py and tests/test_shadow_arms.py (the actual shadow-arm module, live and running in the pipeline since 2026-10-03 per #49) are still untracked/uncommitted 9 days later, alongside modified-but-uncommitted CLAUDE.md, main.py, and the ledger files -- flagging, not fixing; no commit made this session per standing no-commit-without-ask practice. Robinhood MCP connector was disconnected for this session's turn, so the account-sanity section of the standard template could not be run this check.
+
+**Evidence:** sqlite3 edge-by-type and date-level queries against data/sentiment.db (ro,immutable) 2026-10-12; `python -m src.analysis.shadow_arms report --db data/sentiment.db --immutable` output same session; insiders table COUNT(*) WHERE trade_date > '2026-09-14' = 151, MAX(trade_date) = 2026-10-07; signals table COUNT(*) WHERE signal_type='insider_cluster' AND date(created_at) > '2026-09-14' = 0; `cat .git`, `git rev-parse --git-dir`, `ls -la $HOME/mnt/modules--data-and-finance--stock-trader` (empty) same session; `git status --short` showing CLAUDE.md/main.py/ledger files modified and shadow_arms.py/test_shadow_arms.py untracked, same session.
+
+*measured at n=25 · **re-test when:** shadow-arm report shows >=20 matured dates per arm (expected ~2026-10-19) AND a passing verdict on at least one arm*
 
 #### `#38` Raising max_open_positions to 40 (#34) mostly added velocity_spike exposure, not insider_cluster/news_sentiment_bullish
 
@@ -309,6 +325,16 @@ src/analysis/outcomes.py used price_at_signal (captured live, unadjusted) as the
 ## Decisions
 
 *Choices made, with the reasoning that would reverse them.*
+
+#### `#49` Shadow bracket arms added: three frozen stop/target/hold arms scored vs SPY and T-bills by signal date, pass bar pre-registered
+
+*2026-10-03 · VERIFIED · open* · `shadow-arms` `methodology` `paper-trading` `pre-registration`
+
+Added src/analysis/shadow_arms.py, called from the daily pipeline (main.py, after the paper-trading update; failure is logged, not fatal). It replays every signal with conviction >= thresholds.minimum_conviction (one per ticker per day) under three FROZEN arms through the same engine.walk_bars paper trading uses, equal-weight, no slot cap, and writes shadow_arm_outcomes (table is created by the first scheduled run; nothing was written to data/sentiment.db from the Cowork session because SQLite writes over the device mount are unreliable, see #4). ARMS: A_control_-10_20_30 (mirrors current paper settings), B_-15_20_30, C_-20_30_30; all hold 30 calendar days. CONVENTIONS: entry = close of the first bar on/after the signal day (outcomes.py basis, never price_at_signal); split-like windows excluded; a matured signal = signal day + 30 days <= last SPY bar, decided by the calendar never by outcome (conditioning on already-closed selects early big movers; caught and fixed before first use); parameter drift on an arm name raises. PRE-REGISTERED PASS BAR (fixed 2026-10-03 before any arm had matured data beyond the 10 dates used to choose the arms): an arm passes only with >= 20 independent signal dates AND date-mean excess over SPY minus 1.0 pt cost allowance AND date-mean return over the T-bill (4.17% annual, Fed H.15 2026-10-01) minus 1.0 pt, each with t >= 2.0. The evidence unit is the signal DATE (trades averaged within a date first). Arms are not to be added or retuned after looking; a new arm gets a new name and a new entry, and does not inherit the evidence of the arms it was chosen from. WHY: ledger-era replay (10 matured dates, entries <= 2026-09-02, 122 signals) gave A +2.62%, B +3.69%, C +4.54% per trade, but date-level mean excess over SPY was A -0.59 (se 2.10), B -0.06, C +0.21; paired date-level gain over control B +0.63 (se 0.45, t 1.38), C +0.93 (se 0.68, t 1.38). Direction favors wider stops; none of it is significant, and the arms were chosen after seeing these 10 dates, so those dates are in-sample. CORRECTS the 2026-10-03 chat replay, which entered at price_at_signal and weighted per trade. OPEN, NOT INVESTIGATED: insider_cluster produced no signals after 2026-09-14 although the insiders table collected cluster-buy rows through 2026-10-02. NOT CHANGED: config.yaml paper_trading settings, position sizing (paper still sizes by conviction; the report prints equal-weight vs conviction-weighted for the control arm), guard.py, #19 stays in force.
+
+**Evidence:** tests/test_shadow_arms.py 19 passed; 8 of 8 seeded defects killed; full suite 329 passed 1 skipped (excl. new file); module output matched an independent replay script exactly (A +2.62, B +3.69, C +4.54 per trade, exits 42/30/50 on 122 signals); main.py import checked, CRLF preserved
+
+*measured at n=10 · **re-test when:** shadow arms reach >=20 matured signal dates (expected on the 2026-10-19 run); report: python -m src.analysis.shadow_arms report --db data/sentiment.db --immutable*
 
 #### `#48` Automated weekly scheduled task abandoned 2026-09-18 -- stock-trader checks are manual/on-request only going forward
 
