@@ -441,3 +441,94 @@ def test_reconcile_stale_pipeline_runs_ignores_already_finished_rows(tmp_path):
     assert row[0] == 'ok'
     assert row[1] == 'signals=5'
     db.close()
+
+
+def test_get_recent_insiders_round_trips_grain_channel_and_count(tmp_path):
+    """Ledger #51: get_recent_insiders()'s SELECT never fetched row_grain,
+    acquisition_code, acquisition_channel, or insider_count, so every row
+    reaching evaluate_cluster() was missing them -- not NULL as stored in
+    the table, but absent from the dict entirely -- which silently forced
+    the legacy pre-2026-09-02 fallback path for every call regardless of
+    how recent the row actually was. This proves the full round trip:
+    insert_insiders() -> get_recent_insiders() preserves all four."""
+    from src.database.models import Database
+    db = Database(str(tmp_path / "t.db"))
+    db.initialize()
+    db.insert_insiders([{
+        'ticker': 'BORR', 'insider_name': '', 'insider_title': '',
+        'trade_type': 'P', 'trade_date': '2026-10-14', 'filing_date': '2026-10-14',
+        'shares': 12370500, 'price': 4.43, 'value': 54845308.0,
+        'ownership_change_pct': 42.0, 'is_cluster_buy': True,
+        'row_grain': 'rollup', 'acquisition_code': 'P - Purchase',
+        'acquisition_channel': 'open_market', 'insider_count': 22,
+    }])
+
+    result = db.get_recent_insiders(days=30)
+
+    assert 'BORR' in result
+    row = result['BORR'][0]
+    assert row['row_grain'] == 'rollup'
+    assert row['acquisition_code'] == 'P - Purchase'
+    assert row['acquisition_channel'] == 'open_market'
+    assert row['insider_count'] == 22
+    db.close()
+
+
+def test_get_recent_insiders_legacy_row_missing_metadata_returns_none_not_keyerror(tmp_path):
+    """A row inserted without the newer columns (as every row did before
+    2026-08-23/09-02) must come back with those keys present and None,
+    never missing -- evaluate_cluster()'s .get() calls depend on the key
+    existing even when the value doesn't."""
+    from src.database.models import Database
+    db = Database(str(tmp_path / "t.db"))
+    db.initialize()
+    db.insert_insiders([{
+        'ticker': 'OLD', 'insider_name': 'A', 'insider_title': 'CEO',
+        'trade_type': 'P', 'trade_date': '2026-01-01', 'filing_date': '2026-01-01',
+        'shares': 100, 'price': 10.0, 'value': 100000,
+    }])
+
+    result = db.get_recent_insiders(days=365)
+
+    row = result['OLD'][0]
+    assert row['insider_count'] is None
+    # row_grain/acquisition_channel have insert-time defaults (classify_grain
+    # of a falsy is_cluster_buy, and CHANNEL_UNVERIFIED) -- they are never
+    # NULL in practice. acquisition_code and insider_count have no such
+    # default and must come back None, not missing.
+    assert row['row_grain'] == 'form4'
+    assert row['acquisition_channel'] == 'unverified'
+    assert row['acquisition_code'] is None
+    db.close()
+
+
+def test_get_recent_insiders_output_lets_evaluate_cluster_see_real_buyer_count(tmp_path):
+    """End-to-end regression for ledger #51. Before the fix, this exact
+    scenario (a real 22-buyer rollup, BORR, 2026-10-14) fed through
+    get_recent_insiders() into evaluate_cluster() and came out with
+    buyer_count floored at min_insiders (2) and buyer_count_exact=False,
+    because insider_count never survived the SELECT. With the fix, the
+    real count must come through."""
+    from src.database.models import Database
+    from src.analysis.insider_grain import evaluate_cluster
+    db = Database(str(tmp_path / "t.db"))
+    db.initialize()
+    db.insert_insiders([{
+        'ticker': 'BORR', 'insider_name': '', 'insider_title': '',
+        'trade_type': 'P', 'trade_date': '2026-10-14', 'filing_date': '2026-10-14',
+        'shares': 12370500, 'price': 4.43, 'value': 54845308.0,
+        'ownership_change_pct': 42.0, 'is_cluster_buy': True,
+        'row_grain': 'rollup', 'acquisition_code': 'P - Purchase',
+        'acquisition_channel': 'open_market', 'insider_count': 22,
+    }])
+
+    recent = db.get_recent_insiders(days=30)
+    verdict = evaluate_cluster(recent['BORR'],
+                                {'insider_cluster': {'min_insiders': 2,
+                                                      'lookback_days': 14,
+                                                      'min_value_total': 100000}})
+
+    assert verdict.fires is True
+    assert verdict.buyer_count == 22
+    assert verdict.buyer_count_exact is True
+    db.close()

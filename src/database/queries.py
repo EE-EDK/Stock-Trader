@@ -100,9 +100,19 @@ class DatabaseQueries:
         cutoff = datetime.now() - timedelta(days=days)
         cursor = self.conn.cursor()
 
+        # row_grain/acquisition_code/acquisition_channel/insider_count were
+        # added to the insiders table 2026-08-23/09-02 (see src/analysis/
+        # insider_grain.py) but this SELECT never picked them up, so every
+        # row evaluate_cluster() saw was missing them -- not NULL as stored,
+        # but absent from the dict entirely, silently forcing the legacy
+        # pre-2026-09-02 fallback path (buyer count floored at min_insiders,
+        # channel-based off-market-fill exclusion inert) for every call,
+        # regardless of how recent the row actually is. Fixed 2026-10-16;
+        # see docs/memory/ledger.jsonl #51.
         cursor.execute("""
             SELECT ticker, insider_name, insider_title, trade_type, trade_date,
-                   shares, price, value, ownership_change_pct, is_cluster_buy
+                   shares, price, value, ownership_change_pct, is_cluster_buy,
+                   row_grain, acquisition_code, acquisition_channel, insider_count
             FROM insiders
             WHERE trade_date >= ?
             ORDER BY trade_date DESC
@@ -124,7 +134,11 @@ class DatabaseQueries:
                 'price': row[6],
                 'value': row[7],
                 'ownership_change_pct': row[8],
-                'is_cluster_buy': bool(row[9])
+                'is_cluster_buy': bool(row[9]),
+                'row_grain': row[10],
+                'acquisition_code': row[11],
+                'acquisition_channel': row[12],
+                'insider_count': row[13],
             })
 
         return result
