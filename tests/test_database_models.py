@@ -443,6 +443,17 @@ def test_reconcile_stale_pipeline_runs_ignores_already_finished_rows(tmp_path):
     db.close()
 
 
+def _trade_date_inside_lookback(days_ago: int = 3) -> str:
+    """A date still inside the 14-day cluster window and the 30-day query.
+
+    The BORR rows below keep the 2026-10-14 rollup's counts and codes.
+    Pinning that calendar day drops the row once wall-clock now passes
+    the lookback, which is what turned these tests red on 2026-11-22.
+    """
+    from datetime import datetime, timedelta
+    return (datetime.now() - timedelta(days=days_ago)).date().isoformat()
+
+
 def test_get_recent_insiders_round_trips_grain_channel_and_count(tmp_path):
     """Ledger #51: get_recent_insiders()'s SELECT never fetched row_grain,
     acquisition_code, acquisition_channel, or insider_count, so every row
@@ -454,9 +465,10 @@ def test_get_recent_insiders_round_trips_grain_channel_and_count(tmp_path):
     from src.database.models import Database
     db = Database(str(tmp_path / "t.db"))
     db.initialize()
+    trade_date = _trade_date_inside_lookback()
     db.insert_insiders([{
         'ticker': 'BORR', 'insider_name': '', 'insider_title': '',
-        'trade_type': 'P', 'trade_date': '2026-10-14', 'filing_date': '2026-10-14',
+        'trade_type': 'P', 'trade_date': trade_date, 'filing_date': trade_date,
         'shares': 12370500, 'price': 4.43, 'value': 54845308.0,
         'ownership_change_pct': 42.0, 'is_cluster_buy': True,
         'row_grain': 'rollup', 'acquisition_code': 'P - Purchase',
@@ -504,18 +516,20 @@ def test_get_recent_insiders_legacy_row_missing_metadata_returns_none_not_keyerr
 
 def test_get_recent_insiders_output_lets_evaluate_cluster_see_real_buyer_count(tmp_path):
     """End-to-end regression for ledger #51. Before the fix, this exact
-    scenario (a real 22-buyer rollup, BORR, 2026-10-14) fed through
-    get_recent_insiders() into evaluate_cluster() and came out with
-    buyer_count floored at min_insiders (2) and buyer_count_exact=False,
+    scenario (a real 22-buyer rollup, BORR; the filing day was 2026-10-14)
+    fed through get_recent_insiders() into evaluate_cluster() and came out
+    with buyer_count floored at min_insiders (2) and buyer_count_exact=False,
     because insider_count never survived the SELECT. With the fix, the
-    real count must come through."""
+    real count must come through. The stored trade_date stays inside the
+    14-day lookback so the row is not dropped once that filing day ages out."""
     from src.database.models import Database
     from src.analysis.insider_grain import evaluate_cluster
     db = Database(str(tmp_path / "t.db"))
     db.initialize()
+    trade_date = _trade_date_inside_lookback()
     db.insert_insiders([{
         'ticker': 'BORR', 'insider_name': '', 'insider_title': '',
-        'trade_type': 'P', 'trade_date': '2026-10-14', 'filing_date': '2026-10-14',
+        'trade_type': 'P', 'trade_date': trade_date, 'filing_date': trade_date,
         'shares': 12370500, 'price': 4.43, 'value': 54845308.0,
         'ownership_change_pct': 42.0, 'is_cluster_buy': True,
         'row_grain': 'rollup', 'acquisition_code': 'P - Purchase',
